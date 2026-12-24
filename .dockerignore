@@ -1,0 +1,8 @@
+.venv/
+.git/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+logs/
+*.jsonl
+host_key
