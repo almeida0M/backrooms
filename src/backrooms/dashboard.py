@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,6 +40,7 @@ class ActiveSession:
     session_id: str
     peer_ip: str
     username: str
+    country_code: str = "??"
     cwd: str = "/home"
     depth: int = 1
     commands: int = 0
@@ -52,7 +53,12 @@ class TelemetryState:
     """Bounded in-memory aggregator fed by AuditLogger events."""
 
     max_recent_events: int = 100
+    max_intel_keys: int = 512
     active_sessions: dict[str, ActiveSession] = field(default_factory=dict)
+    ip_countries: dict[str, str] = field(default_factory=dict)
+    country_counts: Counter[str] = field(default_factory=Counter)
+    username_counts: Counter[str] = field(default_factory=Counter)
+    password_counts: Counter[str] = field(default_factory=Counter)
     recent_events: deque[dict[str, Any]] = field(init=False)
     total_auth_attempts: int = 0
     total_accepted: int = 0
@@ -63,21 +69,53 @@ class TelemetryState:
     def __post_init__(self) -> None:
         self.recent_events = deque(maxlen=self.max_recent_events)
 
+    def _bump(self, counter: Counter[str], key: str) -> None:
+        if not key:
+            return
+        if key not in counter and len(counter) >= self.max_intel_keys:
+            least_common_key, _ = counter.most_common()[-1]
+            del counter[least_common_key]
+        counter[key] += 1
+
     def handle_event(self, event: dict[str, Any]) -> None:
         self.recent_events.append(event)
         kind = event.get("event")
 
-        if kind == "auth_attempt":
+        if kind == "geo_resolved":
+            ip = str(event.get("peer_ip", ""))
+            cc = str(event.get("country_code", "??"))
+            if ip:
+                if len(self.ip_countries) >= self.max_intel_keys and ip not in self.ip_countries:
+                    self.ip_countries.pop(next(iter(self.ip_countries)))
+                prev = self.ip_countries.get(ip)
+                self.ip_countries[ip] = cc
+                if prev != cc:
+                    self._bump(self.country_counts, cc)
+                for session in self.active_sessions.values():
+                    if session.peer_ip == ip:
+                        session.country_code = cc
+        elif kind == "auth_attempt":
             self.total_auth_attempts += 1
+            ip = str(event.get("peer_ip", "unknown"))
+            user = str(event.get("username", ""))
+            pwd = str(event.get("password", ""))
+            cc = str(event.get("country_code") or self.ip_countries.get(ip, "??"))
+            self._bump(self.username_counts, user)
+            self._bump(self.password_counts, pwd)
+            if cc and cc != "??" and ip not in self.ip_countries:
+                self.ip_countries[ip] = cc
+                self._bump(self.country_counts, cc)
             if event.get("accepted"):
                 self.total_accepted += 1
         elif kind == "session_start":
             sid = str(event.get("session_id", ""))
+            ip = str(event.get("peer_ip", "unknown"))
             if sid:
                 self.active_sessions[sid] = ActiveSession(
                     session_id=sid,
-                    peer_ip=str(event.get("peer_ip", "unknown")),
+                    peer_ip=ip,
                     username=str(event.get("username", "user")),
+                    country_code=self.ip_countries.get(ip, "??"),
                     cwd=str(event.get("cwd", "/home")),
                 )
         elif kind == "command":
@@ -102,10 +140,21 @@ class TelemetryState:
             self.active_sessions.pop(sid, None)
 
 
+def _format_top(counter: Counter[str], limit: int = 4) -> str:
+    items = counter.most_common(limit)
+    if not items:
+        return "—"
+    return "  |  ".join(f"{k}: {v}" for k, v in items)
+
+
 def _format_event_line(event: dict[str, Any]) -> str:
     kind = event.get("event", "unknown")
     ip = event.get("peer_ip", "unknown")
     user = event.get("username", "?")
+    if kind == "geo_resolved":
+        cc = event.get("country_code", "??")
+        country = event.get("country", "Unknown")
+        return f"[#7d733d]GEO [/] [#b5a34e]{ip}[/] → [bold #e5d57a]{cc}[/] ({country})"
     if kind == "auth_attempt":
         if event.get("accepted"):
             status = "[bold #e5d57a]NOCLIPPED IN[/]"
@@ -230,6 +279,15 @@ class BackroomsApp(App[None]):
         color: #fff2a8;
     }
 
+    #intel-bar {
+        height: 4;
+        margin: 0 2 1 2;
+        border: round #635828;
+        background: #17150e;
+        padding: 0 2;
+        color: #dfd38a;
+    }
+
     RichLog {
         background: #12110b;
         color: #d6c87a;
@@ -277,11 +335,15 @@ class BackroomsApp(App[None]):
             with Vertical(id="events-panel"):
                 yield Static("FLUORESCENT ECHO FEED", classes="panel-title")
                 yield RichLog(id="events-log", markup=True, wrap=True)
+        yield Static(
+            "COUNTRIES: —\nUSERS: —  //  PASSWORDS: —",
+            id="intel-bar",
+        )
         yield Footer()
 
     async def on_mount(self) -> None:
         table = self.query_one("#sessions-table", DataTable)
-        table.add_columns("IP", "User", "Lvl", "Cmds", "Drained", "Last Echo")
+        table.add_columns("IP", "CC", "User", "Lvl", "Cmds", "Drained", "Last Echo")
         self._server = await start_server(self._config, audit_logger=self._audit_logger)
         self.set_interval(0.5, self._refresh_ui)
 
@@ -314,12 +376,19 @@ class BackroomsApp(App[None]):
         for s in t.active_sessions.values():
             table.add_row(
                 s.peer_ip,
+                s.country_code,
                 s.username,
                 str(s.depth),
                 str(s.commands),
                 f"{s.wasted_seconds:.1f}s",
-                s.last_command[:28],
+                s.last_command[:24],
             )
+
+        self.query_one("#intel-bar", Static).update(
+            f"TOP COUNTRIES: {_format_top(t.country_counts)}\n"
+            f"TOP USERS: {_format_top(t.username_counts)}   //   "
+            f"TOP PASSWORDS: {_format_top(t.password_counts)}"
+        )
 
         log = self.query_one("#events-log", RichLog)
         while self._pending_lines:
