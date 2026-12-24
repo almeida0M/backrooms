@@ -90,6 +90,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Launch the full-screen Textual live dashboard.",
     )
     parser.add_argument(
+        "--no-geoip",
+        action="store_true",
+        help="Disable public ip-api.com GeoIP lookups (offline mode).",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -118,6 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         audit_log_path=args.log_file,
         tarpit_base_delay=args.tarpit_base,
         tarpit_max_delay=args.tarpit_max,
+        enable_geoip=not args.no_geoip,
     )
 
     if args.tui:
