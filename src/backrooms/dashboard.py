@@ -1,4 +1,4 @@
-"""Live full-screen Textual dashboard for the backrooms SSH honeypot."""
+"""Live full-screen Textual dashboard styled after The Backrooms (Level 0)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,23 @@ from textual.widgets import DataTable, Footer, Header, RichLog, Static
 from backrooms.config import ServerConfig
 from backrooms.logger import AuditLogger
 from backrooms.ssh_server import start_server
+
+
+BACKROOMS_BANNER = (
+    "██████╗  █████╗  ██████╗██╗  ██╗██████╗  ██████╗  ██████╗ ███╗   ███╗███████╗\n"
+    "██╔══██╗██╔══██╗██╔════╝██║ ██╔╝██╔══██╗██╔═══██╗██╔═══██╗████╗ ████║██╔════╝\n"
+    "██████╔╝███████║██║     █████╔╝ ██████╔╝██║   ██║██║   ██║██╔████╔██║███████╗\n"
+    "██╔══██╗██╔══██║██║     ██╔═██╗ ██╔══██╗██║   ██║██║   ██║██║╚██╔╝██║╚════██║\n"
+    "██████╔╝██║  ██║╚██████╗██║  ██╗██║  ██║╚██████╔╝╚██████╔╝██║ ╚═╝ ██║███████║\n"
+    "╚═════╝ ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝╚══════╝"
+)
+
+_HUM_FRAMES: tuple[str, ...] = (
+    "[bold #e5d57a]●[/] FLUORESCENT HUM: 60Hz  //  LEVEL 0: THE LOBBY  //  EXIT: NONE",
+    "[#8c7f3b]◌[/] FLUORESCENT HUM: 60Hz  //  LEVEL 0: THE LOBBY  //  EXIT: NONE",
+    "[bold #e5d57a]●[/] FLUORESCENT HUM: 59Hz  //  LEVEL 0: THE LOBBY  //  EXIT: NONE",
+    "[bold #f0e394]◈[/] FLUORESCENT HUM: 60Hz  //  LEVEL 0: THE LOBBY  //  EXIT: NONE",
+)
 
 
 @dataclass(slots=True)
@@ -41,6 +58,7 @@ class TelemetryState:
     total_accepted: int = 0
     total_commands: int = 0
     total_wasted_seconds: float = 0.0
+    max_depth: int = 0
 
     def __post_init__(self) -> None:
         self.recent_events = deque(maxlen=self.max_recent_events)
@@ -65,14 +83,19 @@ class TelemetryState:
         elif kind == "command":
             self.total_commands += 1
             delay = float(event.get("delay_seconds", 0.0))
+            depth = int(event.get("depth", 0))
             self.total_wasted_seconds += delay
+            if depth > self.max_depth:
+                self.max_depth = depth
             sid = str(event.get("session_id", ""))
             session = self.active_sessions.get(sid)
             if session is not None:
                 session.cwd = str(event.get("cwd", session.cwd))
-                session.depth = int(event.get("depth", session.depth))
+                session.depth = depth
                 session.commands += 1
-                session.wasted_seconds = float(event.get("total_delay_seconds", session.wasted_seconds))
+                session.wasted_seconds = float(
+                    event.get("total_delay_seconds", session.wasted_seconds)
+                )
                 session.last_command = str(event.get("command", ""))
         elif kind == "session_end":
             sid = str(event.get("session_id", ""))
@@ -84,60 +107,139 @@ def _format_event_line(event: dict[str, Any]) -> str:
     ip = event.get("peer_ip", "unknown")
     user = event.get("username", "?")
     if kind == "auth_attempt":
-        status = "[green]ACCEPT[/]" if event.get("accepted") else "[yellow]REJECT[/]"
-        return f"[bold]AUTH[/] {status} {ip} {user}:{event.get('password', '')}"
+        if event.get("accepted"):
+            status = "[bold #e5d57a]NOCLIPPED IN[/]"
+        else:
+            status = "[#b38b47]BOUNCED[/]"
+        return f"[#7d733d]AUTH[/] {status} [#c9bc73]{ip}[/] {user}:{event.get('password', '')}"
     if kind == "session_start":
-        return f"[cyan]OPEN[/] {ip} ({user})"
+        return f"[bold #d4c46a]DROP[/] {ip} ({user}) fell into [italic]/home[/]"
     if kind == "command":
+        depth = event.get("depth", 0)
         return (
-            f"[magenta]CMD [/] {ip} [dim]d={event.get('depth', 0)}[/] "
-            f"[bold]{event.get('command', '')}[/] [dim](+{event.get('delay_seconds', 0.0):.2f}s)[/]"
+            f"[#a89948]ECHO[/] {ip} [#7d733d]lvl={depth}[/] "
+            f"[bold #f0e394]{event.get('command', '')}[/] "
+            f"[#b38b47](+{event.get('delay_seconds', 0.0):.2f}s)[/]"
         )
     if kind == "session_end":
-        return f"[red]CLOS[/] {ip} ({user}) wasted={event.get('total_delay_seconds', 0.0):.2f}s"
+        return (
+            f"[#9e6b43]GONE[/] {ip} ({user}) drained "
+            f"[bold #d98a55]{event.get('total_delay_seconds', 0.0):.2f}s[/]"
+        )
     return f"{kind}: {event}"
 
 
 class BackroomsApp(App[None]):
     """Full-screen Textual dashboard supervising the live asyncssh honeypot."""
 
-    TITLE = "BACKROOMS — SSH Honeypot & Tarpit"
+    TITLE = "BACKROOMS // LEVEL 0 — SSH HONEYPOT"
+    SUB_TITLE = "If you're not careful and noclip out of reality..."
+
     CSS = """
-    #kpi-row {
-        height: 3;
-        margin: 1 1 0 1;
+    Screen {
+        background: #12110b;
+        color: #dfd38a;
     }
+
+    Header {
+        background: #221f12;
+        color: #e5d57a;
+    }
+
+    Footer {
+        background: #1b190f;
+        color: #a89b52;
+    }
+
+    #banner-box {
+        height: auto;
+        margin: 1 2 0 2;
+        padding: 0 2;
+        border: heavy #7a6d2e;
+        background: #19170f;
+        content-align: center middle;
+    }
+
+    #banner-art {
+        color: #d9c86c;
+        text-align: center;
+        width: 1fr;
+    }
+
+    #hum-line {
+        color: #a89948;
+        text-align: center;
+        width: 1fr;
+        margin-top: 0;
+    }
+
+    #kpi-row {
+        height: 4;
+        margin: 1 2 0 2;
+    }
+
     .kpi {
         width: 1fr;
-        height: 3;
+        height: 4;
         content-align: center middle;
-        border: solid $accent;
+        border: round #8c7d36;
+        background: #1b180f;
+        color: #ede09a;
         margin: 0 1;
+        text-style: bold;
     }
+
     #main-panels {
         height: 1fr;
-        margin: 1;
+        margin: 1 2;
     }
+
     #sessions-panel {
         width: 1fr;
-        border: solid $primary;
+        border: heavy #7a6d2e;
+        background: #15140d;
         margin-right: 1;
     }
+
     #events-panel {
         width: 1fr;
-        border: solid $secondary;
+        border: heavy #635828;
+        background: #15140d;
     }
+
     .panel-title {
         padding: 0 1;
         text-style: bold;
-        color: $text;
-        background: $boost;
+        color: #12110b;
+        background: #c7b65c;
+    }
+
+    DataTable {
+        background: #15140d;
+        color: #ded28c;
+    }
+
+    DataTable > .datatable--header {
+        background: #2b2716;
+        color: #f0e394;
+        text-style: bold;
+    }
+
+    DataTable > .datatable--cursor {
+        background: #3d371d;
+        color: #fff2a8;
+    }
+
+    RichLog {
+        background: #12110b;
+        color: #d6c87a;
+        padding: 0 1;
     }
     """
 
     BINDINGS = [
-        ("q", "quit", "Quit"),
-        ("c", "clear_log", "Clear Feed"),
+        ("q", "quit", "Exit Level 0"),
+        ("c", "clear_log", "Clear Echoes"),
     ]
 
     def __init__(self, config: ServerConfig) -> None:
@@ -148,6 +250,7 @@ class BackroomsApp(App[None]):
         self._audit_logger.add_listener(self._on_audit_event)
         self._server: asyncssh.SSHAcceptor | None = None
         self._pending_lines: deque[str] = deque(maxlen=200)
+        self._tick = 0
 
     def _on_audit_event(self, event: dict[str, Any]) -> None:
         self._telemetry.handle_event(event)
@@ -155,26 +258,30 @@ class BackroomsApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
+        with Vertical(id="banner-box"):
+            yield Static(BACKROOMS_BANNER, id="banner-art")
+            yield Static(_HUM_FRAMES[0], id="hum-line")
         with Horizontal(id="kpi-row"):
-            yield Static("Active Bots: 0", id="kpi-bots", classes="kpi")
-            yield Static("Auth Attempts: 0", id="kpi-auth", classes="kpi")
-            yield Static("Commands: 0", id="kpi-cmds", classes="kpi")
-            yield Static("Time Wasted: 0.0s", id="kpi-wasted", classes="kpi")
+            yield Static("TRAPPED BOTS\n0", id="kpi-bots", classes="kpi")
+            yield Static("AUTH ATTEMPTS\n0 (0 in)", id="kpi-auth", classes="kpi")
+            yield Static("COMMANDS LOST\n0", id="kpi-cmds", classes="kpi")
+            yield Static("MAX DEPTH\n0", id="kpi-depth", classes="kpi")
+            yield Static("TIME DRAINED\n0.0s", id="kpi-wasted", classes="kpi")
         with Horizontal(id="main-panels"):
             with Vertical(id="sessions-panel"):
                 yield Static(
-                    f"Active Sessions ({self._config.host}:{self._config.port})",
+                    f"CORRIDOR MONITOR // {self._config.host}:{self._config.port} // seed={self._config.global_seed}",
                     classes="panel-title",
                 )
                 yield DataTable(id="sessions-table")
             with Vertical(id="events-panel"):
-                yield Static("Live Event Feed", classes="panel-title")
+                yield Static("FLUORESCENT ECHO FEED", classes="panel-title")
                 yield RichLog(id="events-log", markup=True, wrap=True)
         yield Footer()
 
     async def on_mount(self) -> None:
         table = self.query_one("#sessions-table", DataTable)
-        table.add_columns("IP", "User", "Depth", "Cmds", "Wasted (s)", "Last Command")
+        table.add_columns("IP", "User", "Lvl", "Cmds", "Drained", "Last Echo")
         self._server = await start_server(self._config, audit_logger=self._audit_logger)
         self.set_interval(0.5, self._refresh_ui)
 
@@ -187,14 +294,19 @@ class BackroomsApp(App[None]):
         self.query_one("#events-log", RichLog).clear()
 
     def _refresh_ui(self) -> None:
+        self._tick += 1
+        hum = _HUM_FRAMES[self._tick % len(_HUM_FRAMES)]
+        self.query_one("#hum-line", Static).update(hum)
+
         t = self._telemetry
-        self.query_one("#kpi-bots", Static).update(f"Active Bots: {len(t.active_sessions)}")
+        self.query_one("#kpi-bots", Static).update(f"TRAPPED BOTS\n{len(t.active_sessions)}")
         self.query_one("#kpi-auth", Static).update(
-            f"Auth: {t.total_auth_attempts} ({t.total_accepted} in)"
+            f"AUTH ATTEMPTS\n{t.total_auth_attempts} ({t.total_accepted} in)"
         )
-        self.query_one("#kpi-cmds", Static).update(f"Commands: {t.total_commands}")
+        self.query_one("#kpi-cmds", Static).update(f"COMMANDS LOST\n{t.total_commands}")
+        self.query_one("#kpi-depth", Static).update(f"MAX DEPTH\n{t.max_depth}")
         self.query_one("#kpi-wasted", Static).update(
-            f"Time Wasted: {t.total_wasted_seconds:.1f}s"
+            f"TIME DRAINED\n{t.total_wasted_seconds:.1f}s"
         )
 
         table = self.query_one("#sessions-table", DataTable)
@@ -205,8 +317,8 @@ class BackroomsApp(App[None]):
                 s.username,
                 str(s.depth),
                 str(s.commands),
-                f"{s.wasted_seconds:.1f}",
-                s.last_command[:32],
+                f"{s.wasted_seconds:.1f}s",
+                s.last_command[:28],
             )
 
         log = self.query_one("#events-log", RichLog)
