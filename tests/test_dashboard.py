@@ -40,6 +40,7 @@ def test_telemetry_state_tracks_session_lifecycle() -> None:
     assert state.total_accepted == 1
     assert state.total_commands == 1
     assert state.total_wasted_seconds == 1.25
+    assert state.max_depth == 1
     assert state.active_sessions["s1"].depth == 1
     assert len(state.recent_events) == 3  # bounded by maxlen
 
@@ -53,3 +54,5 @@ async def test_textual_app_starts_and_shuts_down_cleanly() -> None:
     async with app.run_test() as pilot:
         await pilot.pause()
         assert app._server is not None
+        assert app.query_one("#banner-art") is not None
+        assert app.query_one("#kpi-depth") is not None
