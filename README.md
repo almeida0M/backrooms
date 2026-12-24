@@ -1,6 +1,12 @@
 # backrooms (`bkrm`)
 
-Interactive asynchronous SSH honeypot and tarpit built with `asyncio`, `asyncssh`, and `Textual`. Attackers who brute-force their way in land inside an **infinite, deterministic procedural Linux filesystem** while a live terminal dashboard tracks every session, command, maze depth, and second wasted.
+> *If you're not careful and brute-force out of reality, you'll end up in the Backrooms...*
+
+Interactive asynchronous SSH honeypot and tarpit built with `asyncio`, `asyncssh`, and `Textual`. Attackers who brute-force their way in land inside an **infinite, deterministic procedural Linux filesystem** while a live Level 0 fluorescent-yellow terminal dashboard tracks every trapped bot, maze depth, command echo, and second drained.
+
+<p align="center">
+  <img src="assets/backrooms-demo.gif" alt="backrooms Level 0 live Textual dashboard demo" width="900" />
+</p>
 
 ## Features
 
