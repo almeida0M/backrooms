@@ -14,6 +14,7 @@ import uuid
 import asyncssh
 
 from backrooms.config import ServerConfig
+from backrooms.geoip import GeoIPLookup
 from backrooms.logger import AuditLogger
 from backrooms.shell import ShellSession
 from backrooms.tarpit import TarpitPolicy, TarpitTracker
@@ -45,20 +46,45 @@ class BackroomsSSHServer(asyncssh.SSHServer):
         self,
         config: ServerConfig,
         audit_logger: AuditLogger,
+        geoip: GeoIPLookup,
         on_attempt: AttemptCallback | None = None,
     ) -> None:
         self._config = config
         self._audit_logger = audit_logger
+        self._geoip = geoip
         self._on_attempt = on_attempt
         self._peer_ip = "unknown"
         self._peer_port = 0
         self._attempt_count = 0
+
+    def _schedule_geo_lookup(self) -> None:
+        if not self._geoip.enabled or self._geoip.get_cached(self._peer_ip) is not None:
+            return
+        ip = self._peer_ip
+
+        async def _resolve() -> None:
+            info = await self._geoip.lookup(ip)
+            self._audit_logger.log(
+                "geo_resolved",
+                peer_ip=info.ip,
+                country_code=info.country_code,
+                country=info.country,
+                city=info.city,
+                asn=info.asn,
+            )
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(_resolve())
+        except RuntimeError:
+            pass
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         peername = conn.get_extra_info("peername")
         if isinstance(peername, tuple) and len(peername) >= 2:
             self._peer_ip = str(peername[0])
             self._peer_port = int(peername[1])
+        self._schedule_geo_lookup()
         logger.info("SSH connection opened from %s:%d", self._peer_ip, self._peer_port)
 
     def connection_lost(self, exc: Exception | None) -> None:
@@ -92,10 +118,12 @@ class BackroomsSSHServer(asyncssh.SSHServer):
             accepted=accepted,
         )
 
+        geo = self._geoip.get_cached(attempt.peer_ip)
         self._audit_logger.log(
             "auth_attempt",
             peer_ip=attempt.peer_ip,
             peer_port=attempt.peer_port,
+            country_code=geo.country_code if geo is not None else "??",
             username=attempt.username,
             password=attempt.password,
             attempt_number=attempt.attempt_number,
@@ -231,6 +259,7 @@ async def start_server(
     config: ServerConfig,
     on_attempt: AttemptCallback | None = None,
     audit_logger: AuditLogger | None = None,
+    geoip: GeoIPLookup | None = None,
 ) -> asyncssh.SSHAcceptor:
     """Start the asyncssh listener with bounded connection concurrency."""
     host_key = load_or_generate_host_key(config.host_key_path)
@@ -241,6 +270,7 @@ async def start_server(
         max_delay=config.tarpit_max_delay,
     )
     active_logger = audit_logger if audit_logger is not None else AuditLogger(path=config.audit_log_path)
+    active_geoip = geoip if geoip is not None else GeoIPLookup(enabled=config.enable_geoip)
 
     async def _bounded_session(process: asyncssh.SSHServerProcess[str]) -> None:
         if semaphore.locked():
@@ -258,6 +288,7 @@ async def start_server(
         return BackroomsSSHServer(
             config=config,
             audit_logger=active_logger,
+            geoip=active_geoip,
             on_attempt=on_attempt,
         )
 
