@@ -30,6 +30,7 @@ class ServerConfig:
     audit_log_path: Path | None = None
     tarpit_base_delay: float = DEFAULT_TARPIT_BASE_DELAY
     tarpit_max_delay: float = DEFAULT_TARPIT_MAX_DELAY
+    enable_geoip: bool = True
 
     def __post_init__(self) -> None:
         if not (0 <= self.port <= 65535):
